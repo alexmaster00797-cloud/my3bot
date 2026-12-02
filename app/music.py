@@ -5,58 +5,106 @@ from urllib.parse import urlparse
 
 import httpx
 
+
 class MusicNotConfigured(Exception):
     pass
 
+
 class MusicGenerator:
-    """
-    Generic adapter, not tied to a provider. Configure a service that implements:
-      POST /generate JSON {lyrics, prompt, genre, mood, voice, format}
-      response either {audio_url, title} or {task_id}
-      GET /status/{task_id} -> {status: completed, audio_url, title}
-    Adapt this file to the provider's official API before enabling generation.
-    """
+    """fal.ai ACE-Step lyrics-to-audio adapter."""
+
+    MODEL = "fal-ai/ace-step"
+    QUEUE_URL = f"https://queue.fal.run/{MODEL}"
+
     def __init__(self, settings):
-        self.base = settings.music_api_url
-        self.key = settings.music_api_key
+        self.api_key = settings.fal_api_key
 
     async def generate(self, lyrics: str, options: dict):
-        if not self.base:
-            raise MusicNotConfigured("Музыкальный движок пока не подключён. Администратор должен настроить API генератора.")
-        headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
-        payload = {
-            "lyrics": lyrics, "prompt": lyrics,
-            "genre": options["genre"], "mood": options["mood"],
-            "voice": options["voice"], "format": "mp3"
+        if not self.api_key:
+            raise MusicNotConfigured(
+                "Не настроен FAL_KEY. Добавь API-ключ fal.ai в Environment на Render."
+            )
+
+        genre_tags = {
+            "Рэп": "hip hop, rap, rhythmic vocals",
+            "Поп": "pop, catchy melody, pop vocals",
+            "Рок": "rock, electric guitar, powerful vocals",
+            "Лирика": "soft pop, ballad, emotional vocals",
+            "Шансон": "russian chanson, acoustic guitar, expressive vocals",
+            "Электроника": "electronic pop, synths, dance beat, vocals",
         }
-        async with httpx.AsyncClient(timeout=90) as client:
-            response = await client.post(f"{self.base}/generate", json=payload, headers=headers)
-            response.raise_for_status()
-            data = response.json()
-            if data.get("audio_url"):
-                return await self._download(client, data["audio_url"]), data.get("title", "RifTune")
-            task_id = data.get("task_id")
-            if not task_id:
-                raise RuntimeError("Неподдерживаемый ответ музыкального API")
-            for _ in range(90):
-                await asyncio.sleep(10)
-                r = await client.get(f"{self.base}/status/{task_id}", headers=headers)
-                r.raise_for_status()
-                result = r.json()
-                if result.get("status") == "failed":
-                    raise RuntimeError(result.get("error", "Генерация не удалась"))
-                if result.get("status") == "completed" and result.get("audio_url"):
-                    return await self._download(client, result["audio_url"]), result.get("title", "RifTune")
-            raise TimeoutError("Генератор не завершил задачу за 15 минут")
+        mood_tags = {
+            "Душевная": "warm, soulful, heartfelt",
+            "Грустная": "sad, melancholic, minor key",
+            "Мотивирующая": "uplifting, inspirational, powerful",
+            "Весёлая": "happy, cheerful, upbeat",
+            "Романтичная": "romantic, tender, dreamy",
+            "Энергичная": "energetic, intense, driving rhythm",
+        }
+        voice_tags = {
+            "Мужской": "male lead singer",
+            "Женский": "female lead singer",
+            "Неважно": "lead vocals",
+        }
+        tags = ", ".join([
+            genre_tags.get(options.get("genre"), "pop"),
+            mood_tags.get(options.get("mood"), "emotional"),
+            voice_tags.get(options.get("voice"), "lead vocals"),
+            "full song arrangement, clear sung vocals",
+        ])
+
+        headers = {"Authorization": f"Key {self.api_key}"}
+        payload = {
+            "tags": tags,
+            "lyrics": lyrics,
+            "duration": 120,
+            "number_of_steps": 27,
+            "enable_safety_checker": True,
+        }
+
+        timeout = httpx.Timeout(connect=30, read=180, write=60, pool=30)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            submit = await client.post(self.QUEUE_URL, json=payload, headers=headers)
+            submit.raise_for_status()
+            request_id = submit.json().get("request_id")
+            if not request_id:
+                raise RuntimeError("fal.ai не вернул request_id")
+
+            status_url = f"{self.QUEUE_URL}/requests/{request_id}/status"
+            result_url = f"{self.QUEUE_URL}/requests/{request_id}"
+            result = None
+
+            for _ in range(180):
+                await asyncio.sleep(5)
+                response = await client.get(status_url, headers=headers)
+                response.raise_for_status()
+                status = response.json().get("status")
+                if status == "COMPLETED":
+                    result_response = await client.get(result_url, headers=headers)
+                    result_response.raise_for_status()
+                    result = result_response.json()
+                    break
+                if status in ("FAILED", "CANCELLED"):
+                    raise RuntimeError(f"fal.ai завершил генерацию со статусом {status}")
+
+            if not result:
+                raise TimeoutError("Генерация не завершилась за 15 минут")
+
+            audio_url = (result.get("audio") or {}).get("url")
+            if not audio_url:
+                raise RuntimeError("fal.ai не вернул ссылку на аудио")
+
+            audio_path = await self._download(client, audio_url)
+            return audio_path, "RifTune"
 
     async def _download(self, client, url):
         parsed = urlparse(url)
-        if parsed.scheme != "https":
-            raise ValueError("Ссылка на аудио должна использовать HTTPS")
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise ValueError("Некорректная ссылка на аудио от генератора")
         response = await client.get(url, timeout=180)
         response.raise_for_status()
         if len(response.content) > 49 * 1024 * 1024:
-            raise ValueError("Аудиофайл больше допустимого лимита для отправки ботом")
-        path = Path("/tmp") / f"riftune_{uuid.uuid4().hex}.mp3"
+            raise ValueError("Аудиофайл больше допустимого лимита для Telegram")
+        path = Path("/tmp") / f"riftune_{uuid.uuid4().hex}.wav"
         path.write_bytes(response.content)
         return path
