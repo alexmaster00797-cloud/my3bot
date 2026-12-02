@@ -21,6 +21,7 @@ dp.include_router(router)
 dp["music_generator"] = MusicGenerator(settings)
 polling_task = None
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global polling_task
@@ -36,7 +37,9 @@ async def lifespan(app: FastAPI):
             pass
     await bot.session.close()
 
+
 app = FastAPI(title="RifTune", lifespan=lifespan)
+
 
 @app.get("/")
 @app.get("/health")
@@ -44,5 +47,7 @@ app = FastAPI(title="RifTune", lifespan=lifespan)
 async def health():
     return {"ok": True, "service": "RifTune"}
 
+
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=settings.port)
+    # Pass the app object directly so this module is not imported a second time.
+    uvicorn.run(app, host="0.0.0.0", port=settings.port)
