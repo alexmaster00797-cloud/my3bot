@@ -59,7 +59,6 @@ class MusicGenerator:
             "lyrics": lyrics,
             "duration": 120,
             "number_of_steps": 27,
-            "enable_safety_checker": True,
         }
 
         timeout = httpx.Timeout(connect=30, read=180, write=60, pool=30)
