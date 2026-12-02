@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: riftune-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: MUSIC_API_URL
+        sync: false
+      - key: MUSIC_API_KEY
+        sync: false
+      - key: MAX_TEXT_LENGTH
+        value: "3000"
